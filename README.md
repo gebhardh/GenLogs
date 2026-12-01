@@ -38,7 +38,7 @@ GenLogs/
 ├── install-chem-plant-metrics-gen.sh   Service chem-plant-metrics-gen
 ├── install-wwtp-metrics-gen.sh         Service wwtp-metrics-gen
 ├── Dashboards/                         Grafana- und OpenSearch-Dashboards
-├── docs/                               Metrik-Referenzen Chemieanlage und Kläranlage
+├── docs/                               Metrik-Referenzen (Kafka, PostgreSQL, Chemieanlage, Kläranlage)
 └── tests/                              Unit-Tests für vl_logging
 ```
 
@@ -250,6 +250,8 @@ Nachgebildet werden:
 
 In VictoriaMetrics heißen die Metriken `<messgröße>_<feld>`, z. B. `kafka_topics_BytesInPerSec.Count` oder `burrow_group_total_lag`.
 
+Alle Metriken mit Bedeutung, Tags, Burrow-Statuscodes, Störfälle und Beispiel-Abfragen: [docs/kafka-metriken.md](docs/kafka-metriken.md).
+
 Simuliert wird ein KRaft-Cluster (Standard 3 Broker, 7 Topics) mit Tagesgang und Störfällen: langsame oder stehende Consumer-Gruppe (Lag, Burrow WARN/ERR), hinterherhängender Follower (UnderReplicatedPartitions, ISR-Shrinks), Broker-Neustart (Datenlücke, Zähler-Reset, Leader-Wechsel) und Lastspitzen.
 
 Wichtige Optionen (vollständig: `--help`):
@@ -279,6 +281,8 @@ Der Service speichert seinen Zustand in `/var/lib/kafka-metrics-gen/state.json`.
 - `pg_stat_database`: eine Zeile je Datenbank
 - `pg_stat_bgwriter`: eine Zeile je Server (Tag `db` = Verbindungs-DB)
 - Messgröße `postgresql`, Tags `host`, `server`, `db`; in VictoriaMetrics z. B. `postgresql_xact_commit`, `postgresql_blks_hit`
+
+Alle Metriken mit Einheit und Versionsabhängigkeit, Datenbanken, Störfälle und Beispiel-Abfragen: [docs/postgresql-metriken.md](docs/postgresql-metriken.md).
 
 Die Spalten hängen von `--pg-version` ab (Standard 16): ab 12 `checksum_failures`, ab 14 Session-Statistiken, ab 17 `pg_stat_bgwriter` ohne Checkpoint-Spalten, ab 18 `parallel_workers_*`.
 

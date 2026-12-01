@@ -1,114 +1,93 @@
-# Jupyter-Server & Apache-Log-Generator für VictoriaLogs
+# GenLogs – Test- und Demodaten für Logging und Monitoring
 
-Dokumentation zu zwei Setups auf **Debian 13 (Trixie)**:
+Generatoren für realistische Logs und Metriken, die direkt an **VictoriaLogs**, **VictoriaMetrics** oder **OpenSearch** gesendet werden, dazu passende Dashboards und Installationsscripts für systemd-Services auf **Debian 13 (Trixie)**.
 
-1. [Jupyter Notebook als systemd-Service](#1-jupyter-notebook-als-systemd-service): `setup-jupyter.sh`
-2. [Apache-JSON-Log-Generator mit VictoriaLogs und Grafana](#2-apache-json-log-generator-für-victorialogs): `apache_loggen.py`, `install-loggen.sh`, `grafana-dashboard-apache-victorialogs.json`
+Alle Generatoren brauchen nur **Python 3 (≥ 3.9) ohne Zusatzpakete**.
 
----
+## Inhalt
 
-## 1. Jupyter Notebook als systemd-Service
-
-### Anforderung
-
-Ein Script für Debian 13, das
-
-- eine virtuelle Python-Umgebung anlegt,
-- darin Jupyter installiert,
-- ein Arbeitsverzeichnis anlegt,
-- einen eigenen User anlegt und
-- einen Service einrichtet, der Jupyter Notebook mit diesem User auf **Port 8880**, **IP 0.0.0.0** und **ohne Token** startet.
-
-### Installation
-
-```bash
-sudo bash setup-jupyter.sh
-```
-
-Danach ist Jupyter unter `http://<server-ip>:8880/` erreichbar.
-
-### Was das Script anlegt
-
-| Element | Wert |
-|---|---|
-| User / Gruppe | `jupyter` (System-User, Passwort gesperrt, Home `/opt/jupyter`) |
-| Virtuelle Umgebung | `/opt/jupyter/venv` mit dem Paket `notebook` (Jupyter Notebook 7) |
-| Arbeitsverzeichnis | `/opt/jupyter/notebooks` |
-| Konfiguration | `/opt/jupyter/jupyter_server_config.py` |
-| systemd-Service | `jupyter-notebook` (aktiviert und gestartet) |
-
-Pfade, User-Name und Port stehen oben im Script als Variablen und lassen sich anpassen. Das Script kann gefahrlos mehrfach laufen, z. B. um Jupyter zu aktualisieren.
-
-### Erzeugte Jupyter-Konfiguration
-
-```python
-c.ServerApp.ip = '0.0.0.0'
-c.ServerApp.port = 8880
-c.ServerApp.port_retries = 0
-c.ServerApp.open_browser = False
-c.ServerApp.root_dir = '/opt/jupyter/notebooks'
-c.ServerApp.allow_remote_access = True
-
-# Authentifizierung deaktivieren (kein Token, kein Passwort)
-c.IdentityProvider.token = ''
-c.PasswordIdentityProvider.hashed_password = ''
-c.PasswordIdentityProvider.password_required = False
-```
-
-### Betrieb
-
-```bash
-systemctl status jupyter-notebook
-journalctl -u jupyter-notebook -f
-/opt/jupyter/venv/bin/jupyter --version
-```
-
-### Sicherheitshinweis
-
-Ohne Token kann jeder, der Port 8880 erreicht, beliebigen Code als User `jupyter` ausführen, auch über das Terminal im Browser. Den Service nur in einem vertrauenswürdigen Netz betreiben oder den Port per Firewall einschränken, z. B.:
-
-```bash
-ufw allow from 192.168.1.0/24 to any port 8880
-```
-
-### Troubleshooting: pip-Warnung bei der Installation
-
-```
-WARNING: Retrying (Retry(total=4, ...)) after connection broken by 'NewConnectionError(...
-[Errno -2] Der Name oder der Dienst ist nicht bekannt')': /simple/pip/
-```
-
-pip konnte `pypi.org` beim ersten Versuch nicht per DNS auflösen und hat es automatisch erneut versucht. Ist die Installation danach durchgelaufen, ist die Warnung harmlos.
-
-Typische Ursachen sind ein kurzer DNS-Aussetzer (oft direkt nach dem Booten), ein langsamer DNS-Server oder ein nicht antwortender erster Nameserver in `/etc/resolv.conf`.
-
-Prüfen:
-
-```bash
-getent hosts pypi.org
-cat /etc/resolv.conf
-```
-
-Tritt die Warnung bei jedem Lauf auf, einen zuverlässigen Nameserver eintragen (z. B. den Router oder `9.9.9.9`).
+1. [Überblick](#überblick)
+2. [Apache-Log-Generator für VictoriaLogs](#apache-log-generator-für-victorialogs)
+3. [Apache-Log-Generator für OpenSearch](#apache-log-generator-für-opensearch)
+4. [Kafka-Metrik-Generator](#kafka-metrik-generator-telegraf-format)
+5. [PostgreSQL-Metrik-Generator](#postgresql-metrik-generator-telegraf-format)
+6. [Python-Logging-Handler für VictoriaLogs](#python-logging-handler-für-victorialogs-vl_loggingpy)
+7. [Dashboards](#dashboards)
+8. [Tests](#tests)
 
 ---
 
-## 2. Apache-JSON-Log-Generator für VictoriaLogs
+## Überblick
 
-### Anforderung
+```
+GenLogs/
+├── source/
+│   ├── apache_loggen_victorialogs.py   Apache-JSON-Logs  -> VictoriaLogs
+│   ├── apache_loggen_opensearch.py     Apache-JSON-Logs  -> OpenSearch
+│   ├── kafka_metrics_gen.py            Kafka/JVM/Burrow-Metriken (Telegraf) -> VictoriaMetrics
+│   ├── pg_metrics_gen.py               PostgreSQL-Metriken (Telegraf)       -> VictoriaMetrics
+│   └── vl_logging.py                   logging.Handler für VictoriaLogs
+├── install-loggen-apache.sh            Service apache-loggen
+├── install-loggen-opensearch.sh        Service apache-loggen-opensearch
+├── install-kafka-metrics-gen.sh        Service kafka-metrics-gen
+├── install-pg-metrics-gen.sh           Service pg-metrics-gen
+├── Dashboards/                         Grafana- und OpenSearch-Dashboards
+└── tests/                              Unit-Tests für vl_logging
+```
 
-- Generator für Apache-Access-Logs im JSON-Format (siehe [LogFormat](#logformat))
-- Versand der Logs an **VictoriaLogs**
-- **2 bis 20 Logs pro Sekunde** (zufällig)
-- **Grafana-Dashboard** zur Auswertung
+| Generator | Ziel | Format | Installer | Service | Einstellungen |
+|---|---|---|---|---|---|
+| `apache_loggen_victorialogs.py` | VictoriaLogs | JSON Lines | `install-loggen-apache.sh` | `apache-loggen` | `/etc/default/apache-loggen` |
+| `apache_loggen_opensearch.py` | OpenSearch | Bulk-API | `install-loggen-opensearch.sh` | `apache-loggen-opensearch` | `/etc/default/apache-loggen-opensearch` |
+| `kafka_metrics_gen.py` | VictoriaMetrics | Influx Line Protocol | `install-kafka-metrics-gen.sh` | `kafka-metrics-gen` | `/etc/default/kafka-metrics-gen` |
+| `pg_metrics_gen.py` | VictoriaMetrics | Influx Line Protocol | `install-pg-metrics-gen.sh` | `pg-metrics-gen` | `/etc/default/pg-metrics-gen` |
 
-### Dateien
+### Gemeinsame Eigenschaften
 
-| Datei | Zweck |
-|---|---|
-| `apache_loggen.py` | Generator. Nur Python 3 (≥ 3.9) ohne Zusatzpakete. |
-| `install-loggen.sh` | Installiert den Generator als systemd-Service `apache-loggen`. |
-| `grafana-dashboard-apache-victorialogs.json` | Importierbares Grafana-Dashboard. |
+- Alle Optionen gehen als Kommandozeilenparameter oder Umgebungsvariable (`--help` zeigt beide).
+- `--stdout` gibt die Daten zusätzlich aus, `--no-send` sendet nichts (Testmodus).
+- `--backfill N` erzeugt vor dem Live-Betrieb N Minuten Historie, `--duration N` beendet nach N Sekunden, `--seed N` macht die Daten reproduzierbar.
+- Ist das Ziel nicht erreichbar, werden die Daten gepuffert und nachgesendet (`--max-buffer`).
+- Jede Minute wird eine Statuszeile nach stderr bzw. ins Journal geschrieben.
+
+### Installation als Service
+
+Die Installer liegen im Hauptverzeichnis und holen das Script aus `source/`. Sie können aus jedem Verzeichnis aufgerufen werden:
+
+```bash
+sudo bash install-loggen-apache.sh     http://<victorialogs-host>:9428
+sudo bash install-loggen-opensearch.sh https://<opensearch-host>:9200 admin   # Passwort wird abgefragt
+sudo bash install-kafka-metrics-gen.sh http://<victoriametrics-host>:8428
+sudo bash install-pg-metrics-gen.sh    http://<victoriametrics-host>:8428
+```
+
+Jeder Installer
+
+- installiert `python3`,
+- legt einen System-User an (`loggen` für die Log-Generatoren, `metricsgen` für die Metrik-Generatoren),
+- kopiert das Script nach `/opt/<service>/`,
+- legt die Einstellungen in `/etc/default/<service>` an (eine bestehende Datei bleibt unverändert; Dateien mit Zugangsdaten bekommen die Rechte `0600`),
+- richtet einen gehärteten systemd-Service ein und startet ihn.
+
+Die Scripts können gefahrlos mehrfach laufen, z. B. um eine neue Version des Generators einzuspielen.
+
+Betrieb:
+
+```bash
+systemctl status <service>
+journalctl -u <service> -f
+sudo nano /etc/default/<service> && sudo systemctl restart <service>
+```
+
+> `*_BACKFILL` wirkt bei **jedem** Neustart des Service. Für den Dauerbetrieb auf `0` lassen.
+
+---
+
+## Apache-Log-Generator für VictoriaLogs
+
+`source/apache_loggen_victorialogs.py` erzeugt Apache-Access-Logs im JSON-Format (siehe [LogFormat](#logformat)), **2 bis 20 Logs pro Sekunde** (zufällig), und sendet sie an VictoriaLogs. Das passende Grafana-Dashboard ist `Dashboards/grafana-dashboard-apache-victorialogs.json`.
+
+Bei der Installation wird das Script als `/opt/apache-loggen/apache_loggen.py` abgelegt (Name kompatibel zu älteren Installationen).
 
 ### LogFormat
 
@@ -161,33 +140,7 @@ LogFormat "{ \
 - **Antwortzeiten:** lognormal verteilt je Ressourcentyp (statisch, Seite, API, Checkout)
 - **Störfälle:** alle 10 bis 40 Minuten auf einem zufälligen vhost für 1 bis 4 Minuten mit vielen 5xx-Fehlern und erhöhten Antwortzeiten, damit im Dashboard auch Auffälligkeiten sichtbar werden
 
-### Installation als Service (Debian 13)
-
-Im Verzeichnis mit `apache_loggen.py`:
-
-```bash
-sudo bash install-loggen.sh http://<victorialogs-host>:9428
-```
-
-Das Script
-
-- installiert `python3`,
-- legt den System-User `loggen` an,
-- kopiert den Generator nach `/opt/apache-loggen/`,
-- legt die Einstellungen in `/etc/default/apache-loggen` an (bestehende Datei bleibt unverändert),
-- richtet den gehärteten systemd-Service `apache-loggen` ein und startet ihn.
-
-Betrieb:
-
-```bash
-systemctl status apache-loggen
-journalctl -u apache-loggen -f
-sudo nano /etc/default/apache-loggen && sudo systemctl restart apache-loggen
-```
-
 ### Konfiguration
-
-Alle Optionen gehen als Kommandozeilenparameter oder Umgebungsvariable (im Service über `/etc/default/apache-loggen`).
 
 | Parameter | Umgebungsvariable | Standard | Bedeutung |
 |---|---|---|---|
@@ -208,22 +161,18 @@ Alle Optionen gehen als Kommandozeilenparameter oder Umgebungsvariable (im Servi
 | `--seed N` | – | – | Zufalls-Seed für reproduzierbare Daten |
 | `-v` | – | aus | Debug-Ausgaben |
 
-> `LOGGEN_BACKFILL` wirkt bei **jedem** Neustart des Service. Für den Dauerbetrieb auf `0` lassen.
-
 ### Manuelle Nutzung
 
 ```bash
 # nur auf der Konsole ausgeben, nichts senden
-./apache_loggen.py --stdout --no-send
+./source/apache_loggen_victorialogs.py --stdout --no-send
 
 # an VictoriaLogs senden
-./apache_loggen.py --url http://192.168.1.50:9428
+./source/apache_loggen_victorialogs.py --url http://192.168.1.50:9428
 
 # erst eine Stunde Historie erzeugen, dann live weiter
-./apache_loggen.py --url http://192.168.1.50:9428 --backfill 60
+./source/apache_loggen_victorialogs.py --url http://192.168.1.50:9428 --backfill 60
 ```
-
-Der Generator schreibt jede Minute eine Statuszeile (erzeugte, gesendete und gepufferte Einträge) nach stderr bzw. ins Journal. Ist VictoriaLogs nicht erreichbar, werden Einträge gepuffert und nachgesendet.
 
 ### Versand an VictoriaLogs
 
@@ -249,20 +198,151 @@ Getestet mit VictoriaLogs **v1.53.0**.
 
 ---
 
-## 3. Grafana-Dashboard
+## Apache-Log-Generator für OpenSearch
 
-### Voraussetzungen
+`source/apache_loggen_opensearch.py` erzeugt dieselben Daten wie der VictoriaLogs-Generator, schreibt sie aber über die **Bulk-API** in Tagesindizes (Standard `apache-logs-%Y.%m.%d`). Beim Start wird ein Index-Template mit passenden Feldtypen angelegt. Das Nachrichtenfeld heißt hier `message` statt `_msg`.
 
-- Grafana mit dem Plugin **`victoriametrics-logs-datasource`** (VictoriaLogs-Datasource)
-- eine eingerichtete VictoriaLogs-Datenquelle
+Wichtige Optionen (vollständig: `--help`):
 
-### Import
+| Parameter | Umgebungsvariable | Standard | Bedeutung |
+|---|---|---|---|
+| `--url` | `OS_URL` | `https://localhost:9200` | OpenSearch-URL |
+| `--user` / `--password` | `OS_USER` / `OS_PASSWORD` | – | Basic Auth; Passwort besser per Umgebungsvariable (erscheint nicht in `ps`) |
+| `--insecure` | `OS_INSECURE=1` | aus | TLS-Zertifikat nicht prüfen (z. B. Demo-Zertifikate) |
+| `--ca-cert` | `OS_CA_CERT` | – | CA-Zertifikat (PEM) zum Prüfen des Servers |
+| `--index` | `OS_INDEX` | `apache-logs-%Y.%m.%d` | Indexname, strftime-Platzhalter erlaubt |
+| `--template-name` | `OS_TEMPLATE_NAME` | `apache-logs` | Name des Index-Templates |
+| `--no-template` | `OS_NO_TEMPLATE=1` | aus | kein Index-Template anlegen |
+| `--shards` / `--replicas` | `OS_SHARDS` / `OS_REPLICAS` | `1` / `0` | Shards und Replikate je Index |
+| `--flush-interval` | `LOGGEN_FLUSH_INTERVAL` | `1` | Sekunden zwischen zwei Bulk-Anfragen |
 
-1. *Dashboards → New → Import*
-2. `grafana-dashboard-apache-victorialogs.json` hochladen
-3. Oben im Dashboard die Datenquelle wählen (Variable `datasource`)
+Dazu `--min-rate`, `--max-rate`, `--domain`, `--backfill`, `--no-msg` wie beim VictoriaLogs-Generator.
 
-### Variablen
+```bash
+OS_PASSWORD='...' ./source/apache_loggen_opensearch.py --url https://opensearch:9200 --user admin
+./source/apache_loggen_opensearch.py --url https://localhost:9200 --insecure
+```
+
+Der Installer `install-loggen-opensearch.sh` fragt das Passwort interaktiv ab (oder liest `OS_PASSWORD`) und schreibt es in `/etc/default/apache-loggen-opensearch` mit Rechten `0600`. Das passende Dashboard ist `Dashboards/opensearch-dashboards-apache-logs.ndjson`.
+
+---
+
+## Kafka-Metrik-Generator (Telegraf-Format)
+
+`source/kafka_metrics_gen.py` erzeugt Kafka-Metriken so, wie Telegraf sie liefert, und sendet sie im **Influx Line Protocol** an VictoriaMetrics.
+
+Nachgebildet werden:
+
+- **`inputs.jolokia2_agent`** mit der offiziellen Vorlage `kafka.conf` (Präfix `kafka_`): `kafka_controller`, `kafka_replica_manager`, `kafka_purgatory`, `kafka_request`, `kafka_topics`, `kafka_topic`, `kafka_partition` (mit `--zookeeper` zusätzlich `kafka_zookeeper`)
+- **JVM** nach `java.conf`: `java_runtime`, `java_memory`, `java_garbage_collector`, `java_last_garbage_collection`, `java_threading`, `java_class_loading`, `java_memory_pool`
+- **`inputs.burrow`** (Consumer-Lag): `burrow_group`, `burrow_partition`, `burrow_topic`
+
+In VictoriaMetrics heißen die Metriken `<messgröße>_<feld>`, z. B. `kafka_topics_BytesInPerSec.Count` oder `burrow_group_total_lag`.
+
+Simuliert wird ein KRaft-Cluster (Standard 3 Broker, 7 Topics) mit Tagesgang und Störfällen: langsame oder stehende Consumer-Gruppe (Lag, Burrow WARN/ERR), hinterherhängender Follower (UnderReplicatedPartitions, ISR-Shrinks), Broker-Neustart (Datenlücke, Zähler-Reset, Leader-Wechsel) und Lastspitzen.
+
+Wichtige Optionen (vollständig: `--help`):
+
+| Parameter | Umgebungsvariable | Standard | Bedeutung |
+|---|---|---|---|
+| `--url` | `VM_URL` | `http://localhost:8428` | VictoriaMetrics-URL |
+| `--path` | `VM_WRITE_PATH` | `/write` | Schreibpfad; Cluster: `/insert/<tenant>/influx/write` |
+| `--user` / `--password` / `--bearer-token` | `VM_USER` / `VM_PASSWORD` / `VM_BEARER_TOKEN` | – | Authentifizierung |
+| `--interval` | `KMG_INTERVAL` | `10` | Erfassungsintervall in Sekunden |
+| `--brokers` | `KMG_BROKERS` | `3` | Anzahl Broker |
+| `--cluster` | `KMG_CLUSTER` | `kafka-prod` | Clustername für Burrow |
+| `--topics` | `KMG_TOPICS` | – | eigene Topics `name:partitionen,...` |
+| `--tag k=v` | `KMG_TAGS=k=v,k2=v2` | – | zusätzliche Tags wie Telegraf `global_tags` |
+| `--no-burrow` / `--no-java` / `--no-kafka` | – | aus | Metrikgruppen abschalten |
+| `--state-file` | `KMG_STATE_FILE` | – | Offsets überleben Neustarts |
+| `--backfill` | `KMG_BACKFILL` | `0` | Minuten Historie vor dem Live-Betrieb |
+
+Der Service speichert seinen Zustand in `/var/lib/kafka-metrics-gen/state.json`. Dashboard: `Dashboards/grafana-dashboard-kafka-victoriametrics.json`.
+
+---
+
+## PostgreSQL-Metrik-Generator (Telegraf-Format)
+
+`source/pg_metrics_gen.py` bildet das Telegraf-Plugin **`inputs.postgresql`** nach und sendet im Influx Line Protocol an VictoriaMetrics:
+
+- `pg_stat_database`: eine Zeile je Datenbank
+- `pg_stat_bgwriter`: eine Zeile je Server (Tag `db` = Verbindungs-DB)
+- Messgröße `postgresql`, Tags `host`, `server`, `db`; in VictoriaMetrics z. B. `postgresql_xact_commit`, `postgresql_blks_hit`
+
+Die Spalten hängen von `--pg-version` ab (Standard 16): ab 12 `checksum_failures`, ab 14 Session-Statistiken, ab 17 `pg_stat_bgwriter` ohne Checkpoint-Spalten, ab 18 `parallel_workers_*`.
+
+Simuliert werden 4 Hosts mit je 8 Anwendungsdatenbanken (plus `postgres`, `template0`, `template1` und `postgres_global`) mit Tagesgang und Störfällen: Lock-Konflikte/Deadlocks, Cache-Misses, Verbindungssturm, Batch-Ladevorgang, Server-Absturz mit Statistik-Reset.
+
+Wichtige Optionen (vollständig: `--help`):
+
+| Parameter | Umgebungsvariable | Standard | Bedeutung |
+|---|---|---|---|
+| `--url`, `--path`, Auth | wie beim Kafka-Generator | | |
+| `--interval` | `PMG_INTERVAL` | `10` | Erfassungsintervall in Sekunden |
+| `--hosts` | `PMG_HOSTS` | `4` | Anzahl Hosts |
+| `--dbs-per-host` | `PMG_DBS_PER_HOST` | `8` | Anwendungsdatenbanken je Host |
+| `--pg-version` | `PMG_PG_VERSION` | `16` | PostgreSQL-Hauptversion |
+| `--ignored-databases` | `PMG_IGNORED_DATABASES` | – | wie Telegraf `ignored_databases` |
+| `--tag k=v` | `PMG_TAGS=k=v,k2=v2` | – | zusätzliche Tags |
+| `--state-file` | `PMG_STATE_FILE` | – | Zähler überleben Neustarts |
+| `--backfill` | `PMG_BACKFILL` | `0` | Minuten Historie vor dem Live-Betrieb |
+
+Der Service speichert seinen Zustand in `/var/lib/pg-metrics-gen/state.json`. Dashboard: `Dashboards/grafana-dashboard-postgresql-victoriametrics.json`.
+
+---
+
+## Python-Logging-Handler für VictoriaLogs (`vl_logging.py`)
+
+`source/vl_logging.py` enthält `VictoriaLogsHandler`, einen `logging.Handler`, der Logs eigener Python-Anwendungen gebündelt an VictoriaLogs sendet. Er sendet in einem Hintergrund-Thread, blockiert die Anwendung also nicht, und puffert, wenn VictoriaLogs nicht erreichbar ist.
+
+```python
+import logging
+from vl_logging import VictoriaLogsHandler
+
+handler = VictoriaLogsHandler("http://localhost:9428",
+                              stream_fields=("app", "host"),
+                              extra_fields={"app": "meine-app"})
+logging.getLogger().addHandler(handler)
+logging.getLogger().setLevel(logging.INFO)
+
+logging.info("Bestellung angelegt", extra={"order_id": 4711, "kunde": "K-17"})
+```
+
+Jeder Eintrag enthält `_time`, `_msg`, `level`, `logger`, `module`, `func`, `line`, `pid`, `thread`, `host`, die `extra_fields` und alle Felder aus `extra={...}`; bei Exceptions zusätzlich `exception` mit dem Traceback.
+
+| Parameter | Standard | Bedeutung |
+|---|---|---|
+| `stream_fields` | `("app", "host")` | Felder, die den Log-Stream bilden |
+| `extra_fields` | – | feste Felder für jeden Eintrag |
+| `flush_interval` | `1.0` | Sekunden zwischen zwei Sendungen |
+| `batch_size` | `500` | ab so vielen Einträgen sofort senden |
+| `max_buffer` | `50000` | max. gepufferte Einträge, älteste werden verworfen |
+| `timeout` | `5.0` | HTTP-Timeout in Sekunden |
+| `headers` | – | zusätzliche HTTP-Header, z. B. für Authentifizierung |
+
+Schnelltest: `python3 source/vl_logging.py http://localhost:9428`
+
+---
+
+## Dashboards
+
+| Datei | Werkzeug | Datenquelle | Passender Generator |
+|---|---|---|---|
+| `grafana-dashboard-apache-victorialogs.json` | Grafana | VictoriaLogs | `apache_loggen_victorialogs.py` |
+| `grafana-dashboard-kafka-victoriametrics.json` | Grafana | VictoriaMetrics | `kafka_metrics_gen.py` |
+| `grafana-dashboard-postgresql-victoriametrics.json` | Grafana | VictoriaMetrics | `pg_metrics_gen.py` |
+| `netflow-dashboard.json` | Grafana | – | – |
+| `telegraf-linux-dashboard v6.json` | Grafana | – | – |
+| `opensearch-dashboards-apache-logs.ndjson` | OpenSearch Dashboards | OpenSearch | `apache_loggen_opensearch.py` |
+| `opensearch-dashboards-grafana-alerts.ndjson` | OpenSearch Dashboards | OpenSearch | – |
+| `opensearch-dashboards-journal.ndjson` | OpenSearch Dashboards | OpenSearch | – |
+
+**Import in Grafana:** *Dashboards → New → Import*, JSON-Datei hochladen, oben im Dashboard die Datenquelle wählen.
+**Import in OpenSearch Dashboards:** *Dashboards Management → Saved objects → Import*, `.ndjson`-Datei hochladen.
+
+### Apache-Dashboard für VictoriaLogs
+
+Voraussetzungen: Grafana mit dem Plugin **`victoriametrics-logs-datasource`** und einer eingerichteten VictoriaLogs-Datenquelle.
 
 | Variable | Typ | Zweck |
 |---|---|---|
@@ -272,34 +352,16 @@ Getestet mit VictoriaLogs **v1.53.0**.
 
 Alle Abfragen verwenden den Basisfilter `vhost:$vhost response_code:*`.
 
-### Panels
+**Panels**
 
-**Überblick**
-- Requests, Ø Requests/s, 5xx-Quote, 4xx-Quote, p95-Antwortzeit, ausgehender Traffic, Anzahl Client-IPs
+- **Überblick:** Requests, Ø Requests/s, 5xx-Quote, 4xx-Quote, p95-Antwortzeit, ausgehender Traffic, Anzahl Client-IPs
+- **Traffic & Fehler:** Requests/s nach Statusklasse (gestapelt), Requests/s nach vhost, Fehlerquote 4xx/5xx in %, 5xx-Fehler/s nach vhost
+- **Performance:** Antwortzeit p50/p95/p99, p95 nach vhost, Datendurchsatz ein-/ausgehend, langsamste Endpunkte (p95, mind. 30 Requests; numerische Pfadsegmente werden zu `{id}` zusammengefasst)
+- **Verteilungen:** Statuscodes, HTTP-Methoden, Protokolle
+- **Top 10:** Pfade, Client-IPs, 404-Pfade, User-Agents, Clients mit 5xx
+- **Logs:** Fehler (Status ≥ 400), alle Requests
 
-**Traffic & Fehler**
-- Requests/s nach Statusklasse (2xx/3xx/4xx/5xx, gestapelt)
-- Requests/s nach vhost
-- Fehlerquote 4xx/5xx in %
-- 5xx-Fehler/s nach vhost
-
-**Performance**
-- Antwortzeit p50 / p95 / p99
-- p95-Antwortzeit nach vhost
-- Datendurchsatz ein-/ausgehend (Bytes/s)
-- Langsamste Endpunkte (p95, mind. 30 Requests; numerische Pfadsegmente werden zu `{id}` zusammengefasst)
-
-**Verteilungen**
-- Statuscodes, HTTP-Methoden, Protokolle
-
-**Top 10**
-- Pfade, Client-IPs, 404-Pfade, User-Agents, Clients mit 5xx
-
-**Logs**
-- Fehler (Status ≥ 400)
-- Alle Requests
-
-### Beispiel-Abfragen (LogsQL)
+**Beispiel-Abfragen (LogsQL)**
 
 ```logsql
 # Requests/s nach Statusklasse
@@ -321,6 +383,20 @@ vhost:$vhost response_code:* | stats by (path) count() hits | first 10 by (hits 
 
 > Bei Zeitreihen mit `math … | fields …` muss `_time` in der Feldliste stehen (`| fields _time, pct_4xx, pct_5xx`), sonst gehen die Zeitbuckets verloren.
 
-### Teststand
+Alle Abfragen dieses Dashboards wurden direkt gegen VictoriaLogs v1.53.0 mit generierten Daten geprüft, sowohl mit "All" als auch mit einzelnen vhosts. Die Darstellung in Grafana selbst wurde nicht getestet.
 
-Alle Dashboard-Abfragen wurden direkt gegen VictoriaLogs v1.53.0 mit generierten Daten geprüft, sowohl mit "All" als auch mit einzelnen vhosts. Die Darstellung in Grafana selbst wurde nicht getestet.
+---
+
+## Tests
+
+Für `vl_logging.py` gibt es Unit-Tests (nur Standardbibliothek, ein lokaler HTTP-Server dient als Fake-VictoriaLogs):
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+Die Generatoren lassen sich ohne Ziel-System prüfen:
+
+```bash
+python3 source/kafka_metrics_gen.py --stdout --no-send --duration 5 --seed 1
+```

@@ -8,7 +8,7 @@
 #  - legt /etc/default/kafka-metrics-gen mit den Einstellungen an
 #  - richtet den systemd-Service "kafka-metrics-gen" ein und startet ihn
 #
-# Aufruf (im Verzeichnis mit kafka_metrics_gen.py):
+# Aufruf (aus dem Repository, das Script liegt in source/):
 #   sudo bash install-kafka-metrics-gen.sh [VICTORIAMETRICS_URL]
 #   z.B. sudo bash install-kafka-metrics-gen.sh http://192.168.1.50:8428
 #
@@ -21,7 +21,7 @@ SCRIPT="kafka_metrics_gen.py"
 ENV_FILE="/etc/default/kafka-metrics-gen"
 SERVICE_NAME="kafka-metrics-gen"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/source" && pwd)"
 
 log() { echo -e "\e[1;32m[+]\e[0m $*"; }
 err() { echo -e "\e[1;31m[!]\e[0m $*" >&2; }

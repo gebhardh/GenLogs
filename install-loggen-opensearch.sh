@@ -8,7 +8,7 @@
 #  - legt /etc/default/apache-loggen-opensearch an (Rechte 0600, enthält das Passwort)
 #  - richtet den systemd-Service "apache-loggen-opensearch" ein und startet ihn
 #
-# Aufruf (im Verzeichnis mit apache_loggen_opensearch.py):
+# Aufruf (aus dem Repository, das Script liegt in source/):
 #   sudo bash install-loggen-opensearch.sh [OPENSEARCH_URL] [BENUTZER]
 #   z.B. sudo bash install-loggen-opensearch.sh https://192.168.1.60:9200 admin
 #
@@ -25,7 +25,7 @@ ENV_FILE="/etc/default/apache-loggen-opensearch"
 SERVICE_NAME="apache-loggen-opensearch"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 SCRIPT="apache_loggen_opensearch.py"
-SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/source" && pwd)"
 
 log() { echo -e "\e[1;32m[+]\e[0m $*"; }
 err() { echo -e "\e[1;31m[!]\e[0m $*" >&2; }

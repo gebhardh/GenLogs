@@ -12,9 +12,10 @@ Alle Generatoren brauchen nur **Python 3 (≥ 3.9) ohne Zusatzpakete**.
 4. [Kafka-Metrik-Generator](#kafka-metrik-generator-telegraf-format)
 5. [PostgreSQL-Metrik-Generator](#postgresql-metrik-generator-telegraf-format)
 6. [Metrik-Simulator Chemieanlage](#metrik-simulator-chemieanlage-telegraf-opc-ua)
-7. [Python-Logging-Handler für VictoriaLogs](#python-logging-handler-für-victorialogs-vl_loggingpy)
-8. [Dashboards](#dashboards)
-9. [Tests](#tests)
+7. [Metrik-Simulator Kläranlage](#metrik-simulator-kläranlage-telegraf-opc-ua)
+8. [Python-Logging-Handler für VictoriaLogs](#python-logging-handler-für-victorialogs-vl_loggingpy)
+9. [Dashboards](#dashboards)
+10. [Tests](#tests)
 
 ---
 
@@ -28,13 +29,16 @@ GenLogs/
 │   ├── kafka_metrics_gen.py            Kafka/JVM/Burrow-Metriken (Telegraf) -> VictoriaMetrics
 │   ├── pg_metrics_gen.py               PostgreSQL-Metriken (Telegraf)       -> VictoriaMetrics
 │   ├── chem_plant_metrics_gen.py       Chemieanlage (Telegraf OPC UA)       -> VictoriaMetrics
+│   ├── wwtp_metrics_gen.py             Kläranlage (Telegraf OPC UA)         -> VictoriaMetrics
 │   └── vl_logging.py                   logging.Handler für VictoriaLogs
 ├── install-loggen-apache.sh            Service apache-loggen
 ├── install-loggen-opensearch.sh        Service apache-loggen-opensearch
 ├── install-kafka-metrics-gen.sh        Service kafka-metrics-gen
 ├── install-pg-metrics-gen.sh           Service pg-metrics-gen
 ├── install-chem-plant-metrics-gen.sh   Service chem-plant-metrics-gen
+├── install-wwtp-metrics-gen.sh         Service wwtp-metrics-gen
 ├── Dashboards/                         Grafana- und OpenSearch-Dashboards
+├── docs/                               Metrik-Referenzen Chemieanlage und Kläranlage
 └── tests/                              Unit-Tests für vl_logging
 ```
 
@@ -45,6 +49,7 @@ GenLogs/
 | `kafka_metrics_gen.py` | VictoriaMetrics | Influx Line Protocol | `install-kafka-metrics-gen.sh` | `kafka-metrics-gen` | `/etc/default/kafka-metrics-gen` |
 | `pg_metrics_gen.py` | VictoriaMetrics | Influx Line Protocol | `install-pg-metrics-gen.sh` | `pg-metrics-gen` | `/etc/default/pg-metrics-gen` |
 | `chem_plant_metrics_gen.py` | VictoriaMetrics | Influx Line Protocol | `install-chem-plant-metrics-gen.sh` | `chem-plant-metrics-gen` | `/etc/default/chem-plant-metrics-gen` |
+| `wwtp_metrics_gen.py` | VictoriaMetrics | Influx Line Protocol | `install-wwtp-metrics-gen.sh` | `wwtp-metrics-gen` | `/etc/default/wwtp-metrics-gen` |
 
 ### Gemeinsame Eigenschaften
 
@@ -64,6 +69,7 @@ sudo bash install-loggen-opensearch.sh https://<opensearch-host>:9200 admin   # 
 sudo bash install-kafka-metrics-gen.sh http://<victoriametrics-host>:8428
 sudo bash install-pg-metrics-gen.sh    http://<victoriametrics-host>:8428
 sudo bash install-chem-plant-metrics-gen.sh http://<victoriametrics-host>:8428
+sudo bash install-wwtp-metrics-gen.sh  http://<victoriametrics-host>:8428
 ```
 
 Jeder Installer
@@ -330,6 +336,8 @@ Die Werte folgen einfachen physikalischen Modellen (Wärmebilanz der Reaktoren m
 
 `--incident-rate` skaliert die Häufigkeit (0 = keine Störfälle, 3 = dreimal so oft).
 
+Alle Metriken mit Einheiten, alle Alarme mit Grenzwerten und Beispiel-Abfragen: [docs/chemieanlage-metriken.md](docs/chemieanlage-metriken.md).
+
 ### Datenformat
 
 Wie bei Telegraf `inputs.opcua` ist jeder OPC-UA-Knoten eine eigene Zeile. Messgröße = Anlagenklasse (wie ein `[[inputs.opcua.group]]` mit `name`), Feld = Knotenname, Tags `host`, `plant`, `area`, `unit` und `id` (NodeId):
@@ -381,6 +389,79 @@ Der Service speichert seinen Zustand in `/var/lib/chem-plant-metrics-gen/state.j
 
 ---
 
+## Metrik-Simulator Kläranlage (Telegraf OPC UA)
+
+`source/wwtp_metrics_gen.py` simuliert eine kommunale Belebungsanlage mit Stickstoff- und Phosphorelimination und Schlammfaulung (Standard 100.000 Einwohnerwerte). Datenformat, Tags und Versand sind wie beim [Chemieanlagen-Simulator](#datenformat). Dashboard: `Dashboards/grafana-dashboard-klaeranlage-victoriametrics.json`.
+
+Alle Metriken mit Einheiten, alle Alarme mit Grenzwerten und Beispiel-Abfragen: [docs/klaeranlage-metriken.md](docs/klaeranlage-metriken.md).
+
+### Anlage
+
+| Bereich | Anlagenteile | Messgrößen (Auswahl) |
+|---|---|---|
+| **A100 Zulauf** | Zulaufpumpwerk PW101 mit Pumpen P101A–D (Frequenzumrichter, eine Reserve), Rechen RE101, Zulaufmessung ZU101 | Zufluss, Pumpensumpf, Mischwasserentlastung, Rechen-Differenzstand, CSB, NH4-N, Pges, AFS, Temperatur, pH, Leitfähigkeit |
+| **A200 Vorklärung** | VK201 | Durchfluss, Primärschlammabzug |
+| **A300 Biologie** | Belebungsbecken BB301… (Standard 4) mit Rezirkulationspumpen, Gebläse GB301A/B/C, Luftverteilung LV301 | Sauerstoff mit PI-Regelung, NH4-N, NO3-N, Trockensubstanz, Redox, Luftmenge, Gebläseleistung |
+| **A400 Nachklärung** | Nachklärbecken NK401… mit Rücklaufschlammpumpen, Überschussschlammpumpe P490 | Schlammspiegel, Flächenbeschickung, Schlammindex, Trübung |
+| **A500 Ablauf** | Ablaufmessung AB501, Fällmitteldosierung FD501 | CSB, NH4-N, NO3-N, Nges, PO4-P, Pges, AFS; Dosiermenge, Vorrat |
+| **A600 Schlamm/Energie** | Faulturm FT601, Gasspeicher GS601 mit Fackel, BHKW BH601/BH602, Stromzähler je Bereich | Faulgas, Methan, Gasspeicher, BHKW-Leistung, Eigenversorgung, Netzbezug |
+
+Die Werte folgen vereinfachten Modellen:
+
+- **Zulauf:** Trockenwetter-Tagesgang mit Morgen- und Abendspitze, am Wochenende später und niedriger; Fremdwasser; Frachten je Einwohnerwert
+- **Regen:** verzögerter Abfluss im Kanal, Verdünnung, Spülstoß (mehr AFS und CSB), Abkühlung des Abwassers; über der Förderleistung des Pumpwerks Mischwasserentlastung
+- **Biologie:** Nitrifikation nach Monod-Kinetik abhängig von Ammonium, Sauerstoff und Temperatur; vorgeschaltete Denitrifikation; Sauerstoffeintrag über die Luftmenge; Sauerstoffregler je Becken; Gebläse werden nach Gesamtbedarf zu- und abgeschaltet
+- **Nachklärung:** Schlammspiegel abhängig von Flächenbeschickung, Schlammindex und Trockensubstanz; über 2,3 m Schlammabtrieb in den Ablauf
+- **Phosphor:** Fällung mit mengenproportionaler Dosierung und Regelung auf 0,4 mg/l PO4-P
+- **Faulung und Energie:** Faulgas aus der Schlammbeschickung, BHKW folgen dem Gasspeicher, Fackel ab 96 %
+
+Typische Werte bei 100.000 EW: Zulauf 450–1.650 m³/h bei Trockenwetter, Ablauf NH4-N 0,1–2 mg/l, Nges 9–12 mg/l, Pges 0,4–0,6 mg/l, CSB 25–35 mg/l, Stromverbrauch 0,4–0,5 kWh/m³, Eigenversorgung 60–100 %.
+
+### Störfälle
+
+| Störfall | Auswirkung im Dashboard |
+|---|---|
+| Regen / Starkregen | Zulauf steigt bis zum 2,6-fachen, darüber Mischwasserentlastung; Konzentrationen sinken, Spülstoß am Rechen, Schlammspiegel steigt |
+| Verzopfung einer Zulaufpumpe | Motorstrom steigt bei gleicher Drehzahl, Förderleistung sinkt, Reinigung nach 1–8 h |
+| Rechenstörung | Differenzstand steigt, ab 35 cm Umlaufgerinne |
+| Gebläse-Ausfall | übrige Gebläse fahren hoch; in der Tagesspitze Luftmangel, Sauerstoff fällt, Ammonium steigt |
+| Drift einer Sauerstoffsonde | Sonde misst zu wenig, der Regler bläst mehr Luft ein (mehr Strom), bis die Sonde nach 6–30 h gereinigt wird |
+| Industrieeinleitung | Leitfähigkeit springt, pH fällt, Nitrifikation ist für Stunden gehemmt, NH4-N im Ablauf steigt |
+| Blähschlamm | Schlammindex steigt über Tage auf 170–230 ml/g, Schlammspiegel steigt; zusammen mit Regen Schlammabtrieb mit hohem CSB und Pges |
+| Ausfall der Fällmitteldosierung | PO4-P und Pges steigen nach 1–2 h über den Überwachungswert |
+| BHKW-Störung | Gasspeicher füllt sich, Fackel brennt, Netzbezug steigt |
+| Motorschutz Rücklaufschlamm-/Rezirkulationspumpe | Schlammspiegel steigt bzw. weniger Denitrifikation |
+| Sensorfehler | einzelne Werte frieren ein oder fehlen 10–180 min |
+
+`--incident-rate` skaliert die Häufigkeit der Störfälle, `--rain-factor` die der Regenereignisse (Standard: etwa alle 3–4 Tage).
+
+### Konfiguration
+
+| Parameter | Umgebungsvariable | Standard | Bedeutung |
+|---|---|---|---|
+| `--url`, `--path`, Auth | wie beim Kafka-Generator | | |
+| `--interval` | `WWG_INTERVAL` | `10` | Erfassungsintervall in Sekunden |
+| `--pe` | `WWG_PE` | `100000` | Ausbaugröße in Einwohnerwerten (skaliert Zulauf, Becken, Gebläse, BHKW) |
+| `--lanes` | `WWG_LANES` | `4` | Anzahl Belebungsbecken (1–12), Nachklärbecken = Hälfte |
+| `--plant` | `WWG_PLANT` | `klaerwerk-sued` | Tag `plant` |
+| `--host` | `WWG_HOST` | `opcua-gw-kw01` | Tag `host` |
+| `--namespace` | `WWG_NAMESPACE` | `2` | OPC-UA-Namespace in der NodeId |
+| `--incident-rate` | `WWG_INCIDENT_RATE` | `1` | Faktor für die Störfallhäufigkeit |
+| `--rain-factor` | `WWG_RAIN_FACTOR` | `1` | Faktor für die Regenhäufigkeit (0 = immer trocken) |
+| `--tag k=v` | `WWG_TAGS=k=v,k2=v2` | – | zusätzliche Tags |
+| `--string-fields` | `WWG_STRING_FIELDS=1` | aus | Feld `Quality` mitsenden |
+| `--state-file` | `WWG_STATE_FILE` | – | Zähler und Anlagenzustand überleben Neustarts |
+| `--backfill` | `WWG_BACKFILL` | `0` | Minuten Historie vor dem Live-Betrieb (Rechenzeit ca. 40 s je simuliertem Tag) |
+
+```bash
+./source/wwtp_metrics_gen.py --url http://192.168.1.50:8428 --backfill 2880
+./source/wwtp_metrics_gen.py --stdout --no-send --pe 250000 --lanes 8
+```
+
+Der Service speichert seinen Zustand in `/var/lib/wwtp-metrics-gen/state.json`.
+
+---
+
 ## Python-Logging-Handler für VictoriaLogs (`vl_logging.py`)
 
 `source/vl_logging.py` enthält `VictoriaLogsHandler`, einen `logging.Handler`, der Logs eigener Python-Anwendungen gebündelt an VictoriaLogs sendet. Er sendet in einem Hintergrund-Thread, blockiert die Anwendung also nicht, und puffert, wenn VictoriaLogs nicht erreichbar ist.
@@ -422,6 +503,7 @@ Schnelltest: `python3 source/vl_logging.py http://localhost:9428`
 | `grafana-dashboard-kafka-victoriametrics.json` | Grafana | VictoriaMetrics | `kafka_metrics_gen.py` |
 | `grafana-dashboard-postgresql-victoriametrics.json` | Grafana | VictoriaMetrics | `pg_metrics_gen.py` |
 | `grafana-dashboard-chemieanlage-victoriametrics.json` | Grafana | VictoriaMetrics | `chem_plant_metrics_gen.py` |
+| `grafana-dashboard-klaeranlage-victoriametrics.json` | Grafana | VictoriaMetrics | `wwtp_metrics_gen.py` |
 | `netflow-dashboard.json` | Grafana | – | – |
 | `telegraf-linux-dashboard v6.json` | Grafana | – | – |
 | `opensearch-dashboards-apache-logs.ndjson` | OpenSearch Dashboards | OpenSearch | `apache_loggen_opensearch.py` |
@@ -488,6 +570,20 @@ Datenquelle vom Typ Prometheus, die auf VictoriaMetrics zeigt. Variablen: `datas
 - **Tanklager:** Füllstände aktuell und im Verlauf
 
 Alle Abfragen wurden gegen VictoriaMetrics v1.110.0 mit 6 Stunden generierter Daten geprüft. Die Darstellung in Grafana selbst wurde nicht getestet.
+
+### Dashboard Kläranlage
+
+Datenquelle vom Typ Prometheus, die auf VictoriaMetrics zeigt. Variablen: `datasource`, `plant`, `lane` (Belebungsbecken). Standardzeitraum 24 h, damit der Tagesgang sichtbar ist.
+
+- **Übersicht:** Zulauf, Regen, Entlastung im Zeitraum, Ablaufwerte NH4-N/Nges/Pges/CSB mit Ampel gegen die Überwachungswerte, Eigenversorgung, Netzbezug, spezifischer Stromverbrauch (kWh/m³), aktive Alarme; Alarmtabelle; Zulauf, Entlastung und Regen im Verlauf
+- **A500 Ablaufwerte:** NH4-N, Nges, Pges und CSB mit Überwachungswert und Vorwarnung, Stickstoff-Bilanz, AFS/Trübung, Temperatur/pH
+- **A100 Zulauf und Mechanik:** Zulaufkonzentrationen, Pumpensumpf, Motorströme (Verzopfung), Pumpenbetrieb, Rechen, Leitfähigkeit/pH (Industrieeinleitung)
+- **A300 Biologie:** Sauerstoff je Becken mit Sollwert, Ammonium, Nitrat, Luftmenge je Becken, Gebläse und Luftbedarf, Belebtschlamm, Temperatur, Redox/pH
+- **A400 Nachklärung:** Schlammspiegel, Flächenbeschickung und Schlammindex, Rücklaufschlamm
+- **Phosphatfällung:** PO4-P/Pges mit Dosiermenge, Fällmittelvorrat
+- **A600 Schlammbehandlung und Energie:** Faulgas/BHKW/Fackel, Gasspeicher, Faulturm, Stromverbrauch je Bereich gegen BHKW-Erzeugung, BHKW-Betrieb, Energieverbrauch im Zeitraum
+
+Alle Abfragen wurden gegen VictoriaMetrics v1.110.0 mit 24 Stunden generierter Daten geprüft. Die Darstellung in Grafana selbst wurde nicht getestet.
 
 ---
 

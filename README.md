@@ -11,9 +11,10 @@ Alle Generatoren brauchen nur **Python 3 (≥ 3.9) ohne Zusatzpakete**.
 3. [Apache-Log-Generator für OpenSearch](#apache-log-generator-für-opensearch)
 4. [Kafka-Metrik-Generator](#kafka-metrik-generator-telegraf-format)
 5. [PostgreSQL-Metrik-Generator](#postgresql-metrik-generator-telegraf-format)
-6. [Python-Logging-Handler für VictoriaLogs](#python-logging-handler-für-victorialogs-vl_loggingpy)
-7. [Dashboards](#dashboards)
-8. [Tests](#tests)
+6. [Metrik-Simulator Chemieanlage](#metrik-simulator-chemieanlage-telegraf-opc-ua)
+7. [Python-Logging-Handler für VictoriaLogs](#python-logging-handler-für-victorialogs-vl_loggingpy)
+8. [Dashboards](#dashboards)
+9. [Tests](#tests)
 
 ---
 
@@ -26,11 +27,13 @@ GenLogs/
 │   ├── apache_loggen_opensearch.py     Apache-JSON-Logs  -> OpenSearch
 │   ├── kafka_metrics_gen.py            Kafka/JVM/Burrow-Metriken (Telegraf) -> VictoriaMetrics
 │   ├── pg_metrics_gen.py               PostgreSQL-Metriken (Telegraf)       -> VictoriaMetrics
+│   ├── chem_plant_metrics_gen.py       Chemieanlage (Telegraf OPC UA)       -> VictoriaMetrics
 │   └── vl_logging.py                   logging.Handler für VictoriaLogs
 ├── install-loggen-apache.sh            Service apache-loggen
 ├── install-loggen-opensearch.sh        Service apache-loggen-opensearch
 ├── install-kafka-metrics-gen.sh        Service kafka-metrics-gen
 ├── install-pg-metrics-gen.sh           Service pg-metrics-gen
+├── install-chem-plant-metrics-gen.sh   Service chem-plant-metrics-gen
 ├── Dashboards/                         Grafana- und OpenSearch-Dashboards
 └── tests/                              Unit-Tests für vl_logging
 ```
@@ -41,6 +44,7 @@ GenLogs/
 | `apache_loggen_opensearch.py` | OpenSearch | Bulk-API | `install-loggen-opensearch.sh` | `apache-loggen-opensearch` | `/etc/default/apache-loggen-opensearch` |
 | `kafka_metrics_gen.py` | VictoriaMetrics | Influx Line Protocol | `install-kafka-metrics-gen.sh` | `kafka-metrics-gen` | `/etc/default/kafka-metrics-gen` |
 | `pg_metrics_gen.py` | VictoriaMetrics | Influx Line Protocol | `install-pg-metrics-gen.sh` | `pg-metrics-gen` | `/etc/default/pg-metrics-gen` |
+| `chem_plant_metrics_gen.py` | VictoriaMetrics | Influx Line Protocol | `install-chem-plant-metrics-gen.sh` | `chem-plant-metrics-gen` | `/etc/default/chem-plant-metrics-gen` |
 
 ### Gemeinsame Eigenschaften
 
@@ -59,6 +63,7 @@ sudo bash install-loggen-apache.sh     http://<victorialogs-host>:9428
 sudo bash install-loggen-opensearch.sh https://<opensearch-host>:9200 admin   # Passwort wird abgefragt
 sudo bash install-kafka-metrics-gen.sh http://<victoriametrics-host>:8428
 sudo bash install-pg-metrics-gen.sh    http://<victoriametrics-host>:8428
+sudo bash install-chem-plant-metrics-gen.sh http://<victoriametrics-host>:8428
 ```
 
 Jeder Installer
@@ -291,6 +296,91 @@ Der Service speichert seinen Zustand in `/var/lib/pg-metrics-gen/state.json`. Da
 
 ---
 
+## Metrik-Simulator Chemieanlage (Telegraf OPC UA)
+
+`source/chem_plant_metrics_gen.py` simuliert die Prozesswerte eines kontinuierlich betriebenen Chemiebetriebs, so wie Telegraf (`inputs.opcua`) sie aus dem Prozessleitsystem liest, und sendet sie im Influx Line Protocol an VictoriaMetrics. Dashboard: `Dashboards/grafana-dashboard-chemieanlage-victoriametrics.json`.
+
+### Anlage
+
+| Bereich | Anlagenteile | Messgrößen (Auswahl) |
+|---|---|---|
+| **A100 Tanklager** | Rohstofftanks T101/T102, Zulaufpumpen P101A/B, P102A/B | Füllstand, Volumen, Temperatur; Rohstoffanlieferung bei < 22 % |
+| **A200 Reaktion** | Rührkesselreaktoren R201…R20N (Standard 3), Produktkühler E201…, Produktpumpen P201A/B… | Temperatur Ist/Soll, Kühl-/Heizventil (Split-Range-PI-Regler), Druck, Füllstand, Zulauf, Umsatz, Kühlmantel, Rührwerk, Zustand |
+| **A300 Destillation** | Kolonne K301, Rücklaufpumpen P301A/B, Sumpfpumpen P302A/B | Mengenströme, Kopf-/Sumpftemperatur, Differenzdruck, Heizdampf, Reinheit |
+| **A400 Energie** | Kühlturm CT401 mit Pumpen P401A/B/C, Instrumentenluft PA401 mit Kompressoren C401A/B/C, Dampfnetz D401, Energiezähler EM-A100…A500 | Vor-/Rücklauf, Lüfterstufen, Netzdruck, Kompressor-Last/Leerlauf, Dampfdruck, Leistung, Energiezähler |
+| **A500 Produktlager** | Produkttanks T501/T502 (abwechselnd befüllt und verladen), Rückstand T503, Verladepumpe P501 | Füllstand, Verladung aktiv |
+
+Alle Pumpen liefern `running`, `flow`, `discharge_pressure`, `motor_current`, `speed`, `vibration`, `bearing_temperature`, `operating_hours` und `starts`. Pumpengruppen laufen im Betrieb/Reserve-Wechsel mit automatischem Anlauf der Reserve und wöchentlicher Umschaltung.
+
+Die Werte folgen einfachen physikalischen Modellen (Wärmebilanz der Reaktoren mit exothermer Reaktion, Pumpenkennlinien, Druckluftnetz mit Last-/Leerlaufregelung, Kühlturm mit Lüftern und Bypass) und einem Tagesgang der Außentemperatur.
+
+### Störfälle
+
+| Störfall | Auswirkung im Dashboard |
+|---|---|
+| Lagerschaden einer Pumpe | Schwingung und Lagertemperatur steigen über 5–36 h, Abschaltung bei 11 mm/s, Reserve übernimmt, Reparatur einige Stunden |
+| Motorschutz-Auslösung (Pumpe) | kurzer Mengeneinbruch, Reserve läuft an |
+| Kompressor-Störung | Kompressor stundenweise aus, die anderen fahren durchgehend Last |
+| Kühlwasserausfall (Spannungseinbruch) | Reaktortemperatur steigt schnell, Schnellabschaltung (TAHH), Wiederanfahren nach 20–50 min |
+| Dampfdruckeinbruch | weniger Heizdampf an der Kolonne, Reinheit sinkt |
+| Fluten der Kolonne | Differenzdruck steigt, Reinheit fällt, Operator reduziert Dampf |
+| Fouling | Kühlventile der Reaktoren öffnen über Tage weiter, Produktkühler werden wärmer; Reinigung (Zustand „Reinigung“, 4–8 h) bei starkem Fouling |
+| Sensorfehler | einzelne Werte frieren ein oder fehlen 10–120 min |
+| Lastwechsel | Lastvorgabe 80–105 % alle 4–18 h |
+
+`--incident-rate` skaliert die Häufigkeit (0 = keine Störfälle, 3 = dreimal so oft).
+
+### Datenformat
+
+Wie bei Telegraf `inputs.opcua` ist jeder OPC-UA-Knoten eine eigene Zeile. Messgröße = Anlagenklasse (wie ein `[[inputs.opcua.group]]` mit `name`), Feld = Knotenname, Tags `host`, `plant`, `area`, `unit` und `id` (NodeId):
+
+```
+reactor,area=A200,host=opcua-gw-01,id=ns\=2;s\=A200.R201.temperature,plant=werk-nord,unit=R201 temperature=85.04 1796139860000000000
+```
+
+In VictoriaMetrics heißen die Metriken `<klasse>_<feld>`:
+
+| Klasse | Metriken (Beispiele) |
+|---|---|
+| `reactor` | `reactor_temperature`, `reactor_temperature_sp`, `reactor_cooling_valve`, `reactor_state` (0 Stillstand, 1 Anfahren, 2 Betrieb, 3 Störung, 4 Reinigung) |
+| `pump` | `pump_running`, `pump_vibration`, `pump_bearing_temperature`, `pump_operating_hours` |
+| `column` | `column_purity`, `column_differential_pressure`, `column_steam_flow` |
+| `heat_exchanger` | `heat_exchanger_hot_out_temperature`, `heat_exchanger_duty` |
+| `tank` | `tank_level`, `tank_volume`, `tank_transfer_active` |
+| `cooling_tower`, `instrument_air`, `compressor`, `steam` | Hilfssysteme |
+| `energy` | `energy_power` (kW), `energy_energy` (kWh-Zähler) je Bereich |
+| `plant` | `plant_production_rate`, `plant_production_total`, `plant_load_setpoint`, `plant_alarms_active` |
+| `alarm` | `alarm_active` mit Tags `alarm`, `text`, `priority` (1 hoch … 3 niedrig) |
+
+Boolesche Knoten (`running`, `active`, …) kommen wie bei Telegraf als `true`/`false` und werden in VictoriaMetrics zu 1/0. Das Text-Feld `Quality` sendet der Simulator nur mit `--string-fields`, weil VictoriaMetrics daraus nutzlose 0-Zeitreihen macht.
+
+### Konfiguration
+
+| Parameter | Umgebungsvariable | Standard | Bedeutung |
+|---|---|---|---|
+| `--url`, `--path`, Auth | wie beim Kafka-Generator | | |
+| `--interval` | `CPG_INTERVAL` | `10` | Erfassungsintervall in Sekunden |
+| `--reactors` | `CPG_REACTORS` | `3` | Anzahl Reaktorstränge (1–9) |
+| `--plant` | `CPG_PLANT` | `werk-nord` | Tag `plant` |
+| `--host` | `CPG_HOST` | `opcua-gw-01` | Tag `host` |
+| `--namespace` | `CPG_NAMESPACE` | `2` | OPC-UA-Namespace in der NodeId |
+| `--incident-rate` | `CPG_INCIDENT_RATE` | `1` | Faktor für die Störfallhäufigkeit |
+| `--tag k=v` | `CPG_TAGS=k=v,k2=v2` | – | zusätzliche Tags |
+| `--string-fields` | `CPG_STRING_FIELDS=1` | aus | Feld `Quality` mitsenden |
+| `--state-file` | `CPG_STATE_FILE` | – | Zähler und Anlagenzustand überleben Neustarts |
+| `--backfill` | `CPG_BACKFILL` | `0` | Minuten Historie vor dem Live-Betrieb (Rechenzeit ca. 1 min je simuliertem Tag) |
+
+```bash
+./source/chem_plant_metrics_gen.py --url http://192.168.1.50:8428 --backfill 1440
+./source/chem_plant_metrics_gen.py --stdout --no-send --reactors 5
+```
+
+Mehrere Anlagen: den Simulator mehrfach mit verschiedenen `--plant`-Werten starten; das Dashboard hat eine Variable `plant`.
+
+Der Service speichert seinen Zustand in `/var/lib/chem-plant-metrics-gen/state.json`.
+
+---
+
 ## Python-Logging-Handler für VictoriaLogs (`vl_logging.py`)
 
 `source/vl_logging.py` enthält `VictoriaLogsHandler`, einen `logging.Handler`, der Logs eigener Python-Anwendungen gebündelt an VictoriaLogs sendet. Er sendet in einem Hintergrund-Thread, blockiert die Anwendung also nicht, und puffert, wenn VictoriaLogs nicht erreichbar ist.
@@ -331,6 +421,7 @@ Schnelltest: `python3 source/vl_logging.py http://localhost:9428`
 | `grafana-dashboard-apache-victorialogs.json` | Grafana | VictoriaLogs | `apache_loggen_victorialogs.py` |
 | `grafana-dashboard-kafka-victoriametrics.json` | Grafana | VictoriaMetrics | `kafka_metrics_gen.py` |
 | `grafana-dashboard-postgresql-victoriametrics.json` | Grafana | VictoriaMetrics | `pg_metrics_gen.py` |
+| `grafana-dashboard-chemieanlage-victoriametrics.json` | Grafana | VictoriaMetrics | `chem_plant_metrics_gen.py` |
 | `netflow-dashboard.json` | Grafana | – | – |
 | `telegraf-linux-dashboard v6.json` | Grafana | – | – |
 | `opensearch-dashboards-apache-logs.ndjson` | OpenSearch Dashboards | OpenSearch | `apache_loggen_opensearch.py` |
@@ -384,6 +475,19 @@ vhost:$vhost response_code:* | stats by (path) count() hits | first 10 by (hits 
 > Bei Zeitreihen mit `math … | fields …` muss `_time` in der Feldliste stehen (`| fields _time, pct_4xx, pct_5xx`), sonst gehen die Zeitbuckets verloren.
 
 Alle Abfragen dieses Dashboards wurden direkt gegen VictoriaLogs v1.53.0 mit generierten Daten geprüft, sowohl mit "All" als auch mit einzelnen vhosts. Die Darstellung in Grafana selbst wurde nicht getestet.
+
+### Dashboard Chemieanlage
+
+Datenquelle vom Typ Prometheus, die auf VictoriaMetrics zeigt. Variablen: `datasource`, `plant`, `reactor`, `pump`.
+
+- **Anlagenübersicht:** Produktion, Produktion im Zeitraum, Lastvorgabe, Reaktoren in Betrieb, aktive Alarme, Reinheit, elektrische Leistung, Außentemperatur; Tabelle der aktiven Alarme, Alarme je Bereich, Zustandsverlauf der Reaktoren
+- **A200 Reaktion:** Temperatur Ist/Soll, Kühl-/Heizventil (Fouling-Trend), Druck, Zulauf, Umsatz, Kühlmantel, abgeführte Wärme, Produktkühler
+- **A300 Destillation:** Mengenströme, Differenzdruck (Fluten), Reinheit, Temperaturen, Heizdampf, Sumpfstand
+- **Pumpen:** Übersichtstabelle mit Schwingungsampel nach ISO 10816-3, Schwingung und Lagertemperatur laufender Pumpen, Betriebszustand
+- **A400 Energie und Hilfssysteme:** Leistung je Bereich, Energieverbrauch im Zeitraum, Kühlwasser, Instrumentenluft, Dampfnetz, Kompressor- und Kühlwasserpumpen-Zustände
+- **Tanklager:** Füllstände aktuell und im Verlauf
+
+Alle Abfragen wurden gegen VictoriaMetrics v1.110.0 mit 6 Stunden generierter Daten geprüft. Die Darstellung in Grafana selbst wurde nicht getestet.
 
 ---
 
